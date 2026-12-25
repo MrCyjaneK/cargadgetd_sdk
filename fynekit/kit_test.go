@@ -3,8 +3,10 @@ package fynekit
 import (
 	"image"
 	"image/color"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/canvas"
@@ -188,6 +190,62 @@ func TestKitRelayoutRestoresRendererObjects(t *testing.T) {
 	k.Draw(dst)
 	if p.inner.Size().Width < 100 {
 		t.Fatalf("after recapture size %v (renderer not laid out)", p.inner.Size())
+	}
+}
+
+func TestKitKeepsButtonFillAfterRendererExpiry(t *testing.T) {
+	d, err := time.ParseDuration(os.Getenv("FYNE_CACHE"))
+	if err != nil || d > 5*time.Second {
+		t.Skip("FYNE_CACHE=2s")
+	}
+	k := NewTransparent()
+	btn := widget.NewButton("+", nil)
+	btn.Importance = widget.HighImportance
+	box := container.New(&fixedSizeLayout{size: fyne.NewSize(64, 64)}, btn)
+	k.Ensure(func() fyne.CanvasObject { return box })
+	dst := image.NewRGBA(image.Rect(0, 0, 200, 80))
+	fill := func() {
+		for i := 0; i < len(dst.Pix); i += 4 {
+			dst.Pix[i], dst.Pix[i+1], dst.Pix[i+2], dst.Pix[i+3] = 20, 40, 60, 255
+		}
+	}
+	fill()
+	k.Overlay(dst)
+	pos, ok := absPos(k.Canvas().Content(), btn, fyne.NewPos(0, 0))
+	if !ok {
+		t.Fatal("button not in tree")
+	}
+	x, y := int(pos.X)+4, int(pos.Y)+4
+	before := dst.RGBAAt(x, y)
+	if before.B < 80 || before.A < 200 {
+		t.Fatalf("first fill at %d,%d %+v btn pos=%v size=%v", x, y, before, btn.Position(), btn.Size())
+	}
+
+	box.Hide()
+	k.MarkDirty()
+	fill()
+	k.Overlay(dst)
+	time.Sleep(11 * time.Second)
+
+	box.Show()
+	k.MarkDirty()
+	fill()
+	k.Overlay(dst)
+	after := dst.RGBAAt(x, y)
+	if after.B < 80 || after.A < 200 {
+		t.Fatalf("fill lost after renderer expiry: before %+v after %+v", before, after)
+	}
+}
+
+type fixedSizeLayout struct {
+	size fyne.Size
+}
+
+func (l *fixedSizeLayout) MinSize([]fyne.CanvasObject) fyne.Size { return l.size }
+
+func (l *fixedSizeLayout) Layout(objs []fyne.CanvasObject, _ fyne.Size) {
+	for _, o := range objs {
+		o.Resize(l.size)
 	}
 }
 
